@@ -4,30 +4,16 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #include <string.h>
+#include <math.h>
 #include "vosk_api.h"
 
 static NSString *const kGroupID = @"group.com.onllineshop.voicekb";
 static NSString *const kPendingTextKey = @"pendingText";
 static NSString *const kRecordRequestKey = @"recordRequest";
 static NSString *const kHostBundleKey = @"hostBundle";
-
-static NSData *PCMDataFromWAV(NSData *wav) {
-    if (wav.length < 44) return nil;
-    const unsigned char *bytes = (const unsigned char *)wav.bytes;
-    NSUInteger len = wav.length;
-    for (NSUInteger i = 0; i + 8 <= len; i++) {
-        if (bytes[i] == 'd' && bytes[i+1] == 'a' && bytes[i+2] == 't' && bytes[i+3] == 'a') {
-            uint32_t chunkSize = 0;
-            memcpy(&chunkSize, bytes + i + 4, 4);
-            NSUInteger start = i + 8;
-            if (start > len) return nil;
-            NSUInteger avail = len - start;
-            NSUInteger take = (chunkSize > 0 && chunkSize <= avail) ? chunkSize : avail;
-            return [wav subdataWithRange:NSMakeRange(start, take)];
-        }
-    }
-    return [wav subdataWithRange:NSMakeRange(44, len - 44)];
-}
+static NSString *const kStartNotification = @"com.onllineshop.voicekb.start";
+static NSString *const kStopNotification = @"com.onllineshop.voicekb.stop";
+static NSString *const kStartedNotification = @"com.onllineshop.voicekb.started";
 
 static NSString *CapitalizeFirst(NSString *s) {
     if (s.length == 0) return s;
@@ -56,24 +42,44 @@ static BOOL LaunchBundle(NSString *bundleID) {
     return NO;
 }
 
-@interface VoiceViewController : UIViewController <AVAudioRecorderDelegate>
+@class VoiceViewController;
+static void DarwinCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    VoiceViewController *vc = (__bridge VoiceViewController *)observer;
+    NSString *n = (__bridge NSString *)name;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([n isEqualToString:kStartNotification]) {
+            [vc beginListening];
+        } else if ([n isEqualToString:kStopNotification]) {
+            [vc stopListeningAndRecognize];
+        }
+    });
+}
+
+@interface VoiceViewController : UIViewController
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *resultLabel;
 @property (nonatomic, strong) UILabel *hintLabel;
 @property (nonatomic, strong) UIButton *actionButton;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
-@property (nonatomic, strong) AVAudioRecorder *recorder;
-@property (nonatomic, strong) NSTimer *meterTimer;
 @property (nonatomic, assign) VoskModel *model;
 @property (nonatomic, assign) BOOL modelReady;
-@property (nonatomic, assign) BOOL recording;
-@property (nonatomic, assign) BOOL shouldAutoStart;
+@property (nonatomic, assign) BOOL recognizing;
+@property (nonatomic, assign) BOOL listening;
+@property (nonatomic, assign) BOOL engineRunning;
+@property (nonatomic, assign) BOOL appActive;
 @property (nonatomic, assign) BOOL speechDetected;
-@property (nonatomic, assign) NSInteger silenceTicks;
-@property (nonatomic, assign) NSInteger totalTicks;
-@property (nonatomic, copy) NSString *recordingPath;
+@property (nonatomic, assign) BOOL stopScheduled;
+@property (nonatomic, assign) NSInteger silenceFrames;
+@property (nonatomic, assign) NSInteger totalFrames;
+@property (nonatomic, strong) AVAudioEngine *engine;
+@property (nonatomic, strong) AVAudioConverter *converter;
+@property (nonatomic, strong) AVAudioFormat *outFormat;
+@property (nonatomic, strong) NSMutableData *captureData;
 @property (nonatomic, copy) NSString *hostBundle;
+@property (nonatomic, assign) BOOL observersInstalled;
+- (void)beginListening;
+- (void)stopListeningAndRecognize;
 @end
 
 @implementation VoiceViewController
@@ -106,7 +112,7 @@ static BOOL LaunchBundle(NSString *bundleID) {
     [self.view addSubview:self.resultLabel];
 
     self.hintLabel = [[UILabel alloc] init];
-    self.hintLabel.text = @"Нажмите 🎤 на клавиатуре — откроется это окно.\nСкажите фразу и сделайте паузу, текст сам вернётся в приложение.";
+    self.hintLabel.text = @"Нажмите 🎤 на клавиатуре и говорите.\nПосле первого запуска приложение остаётся в фоне — дальше голосовой ввод работает прямо с клавиатуры.";
     self.hintLabel.textColor = [UIColor colorWithWhite:0.7 alpha:1.0];
     self.hintLabel.font = [UIFont systemFontOfSize:16];
     self.hintLabel.textAlignment = NSTextAlignmentCenter;
@@ -129,9 +135,15 @@ static BOOL LaunchBundle(NSString *bundleID) {
     [self.view addSubview:self.spinner];
     [self.spinner startAnimating];
 
-    self.recordingPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"voicekb_recording.wav"];
+    self.captureData = [NSMutableData data];
+    self.appActive = YES;
 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appDidBecomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(appDidEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
+
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)(self), DarwinCallback, (__bridge CFStringRef)kStartNotification, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)(self), DarwinCallback, (__bridge CFStringRef)kStopNotification, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    self.observersInstalled = YES;
 
     [self loadModel];
 }
@@ -150,6 +162,7 @@ static BOOL LaunchBundle(NSString *bundleID) {
 }
 
 - (void)appDidBecomeActive {
+    self.appActive = YES;
     NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kGroupID];
     [ud synchronize];
     NSString *pb = [[UIPasteboard generalPasteboard] string];
@@ -159,11 +172,19 @@ static BOOL LaunchBundle(NSString *bundleID) {
     }
     NSString *sharedHost = [ud stringForKey:kHostBundleKey];
     if (sharedHost.length > 0) self.hostBundle = sharedHost;
-    if ([[ud objectForKey:kRecordRequestKey] boolValue] && self.modelReady && !self.recording) {
-        [ud setBool:NO forKey:kRecordRequestKey];
-        [ud synchronize];
-        [self startRecording];
+    if (self.modelReady) {
+        [self ensureAudioEngine];
+        if ([[ud objectForKey:kRecordRequestKey] boolValue] && !self.listening && !self.recognizing) {
+            [ud setBool:NO forKey:kRecordRequestKey];
+            [ud synchronize];
+            [self beginListening];
+        }
     }
+}
+
+- (void)appDidEnterBackground {
+    self.appActive = NO;
+    // Audio engine keeps running in the background (UIBackgroundModes: audio).
 }
 
 - (void)loadModel {
@@ -181,9 +202,10 @@ static BOOL LaunchBundle(NSString *bundleID) {
             self.modelReady = (m != NULL);
             [self.spinner stopAnimating];
             if (self.modelReady) {
-                self.statusLabel.text = @"Готово. Нажмите «Говорить» или 🎤 на клавиатуре";
+                self.statusLabel.text = @"Готово. Голосовой ввод работает с клавиатуры";
                 self.actionButton.enabled = YES;
                 self.actionButton.alpha = 1.0;
+                [self ensureAudioEngine];
                 [self appDidBecomeActive];
             } else {
                 self.statusLabel.text = @"Не удалось загрузить модель распознавания";
@@ -192,16 +214,8 @@ static BOOL LaunchBundle(NSString *bundleID) {
     });
 }
 
-- (void)actionTapped {
-    if (self.recording) {
-        [self stopRecordingAndRecognize];
-    } else {
-        [self startRecording];
-    }
-}
-
-- (void)startRecording {
-    if (!self.modelReady || self.recording) return;
+- (void)ensureAudioEngine {
+    if (self.engineRunning) return;
     AVAudioSession *session = [AVAudioSession sharedInstance];
     AVAudioSessionRecordPermission perm = [session recordPermission];
     if (perm == AVAudioSessionRecordPermissionDenied) {
@@ -211,83 +225,127 @@ static BOOL LaunchBundle(NSString *bundleID) {
     if (perm == AVAudioSessionRecordPermissionUndetermined) {
         [session requestRecordPermission:^(BOOL granted) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (granted) [self startRecording];
+                if (granted) [self ensureAudioEngine];
                 else self.statusLabel.text = @"Нет доступа к микрофону";
             });
         }];
         return;
     }
     NSError *err = nil;
-    [session setCategory:AVAudioSessionCategoryPlayAndRecord withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker error:&err];
+    [session setCategory:AVAudioSessionCategoryPlayAndRecord withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetooth error:&err];
+    [session setMode:AVAudioSessionModeDefault error:&err];
     [session setActive:YES error:&err];
-    [[NSFileManager defaultManager] removeItemAtPath:self.recordingPath error:nil];
-    NSDictionary *settings = @{
-        AVFormatIDKey: @(kAudioFormatLinearPCM),
-        AVSampleRateKey: @16000.0,
-        AVNumberOfChannelsKey: @1,
-        AVLinearPCMBitDepthKey: @16,
-        AVLinearPCMIsFloatKey: @NO,
-        AVLinearPCMIsBigEndianKey: @NO,
-        AVLinearPCMIsNonInterleaved: @NO
-    };
-    self.recorder = [[AVAudioRecorder alloc] initWithURL:[NSURL fileURLWithPath:self.recordingPath] settings:settings error:&err];
-    if (!self.recorder || err) {
-        self.statusLabel.text = [NSString stringWithFormat:@"Ошибка записи: %@", err.localizedDescription ?: @"unknown"];
+    self.engine = [[AVAudioEngine alloc] init];
+    AVAudioInputNode *input = [self.engine inputNode];
+    AVAudioFormat *inFormat = [input inputFormatForBus:0];
+    self.outFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16 sampleRate:16000.0 channels:1 interleaved:YES];
+    self.converter = [[AVAudioConverter alloc] initFromFormat:inFormat toFormat:self.outFormat];
+    if (!self.converter) {
+        self.statusLabel.text = @"Ошибка аудио-конвертера";
         return;
     }
-    self.recorder.delegate = self;
-    self.recorder.meteringEnabled = YES;
-    [self.recorder prepareToRecord];
-    [self.recorder record];
-    self.recording = YES;
-    self.speechDetected = NO;
-    self.silenceTicks = 0;
-    self.totalTicks = 0;
-    self.resultLabel.text = @"";
+    __weak typeof(self) weakSelf = self;
+    [input installTapOnBus:0 bufferSize:1024 format:inFormat block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+        [weakSelf processBuffer:buffer];
+    }];
+    [self.engine prepare];
+    if (![self.engine startAndReturnError:&err]) {
+        self.statusLabel.text = [NSString stringWithFormat:@"Ошибка микрофона: %@", err.localizedDescription ?: @"unknown"];
+        return;
+    }
+    self.engineRunning = YES;
+}
+
+- (void)processBuffer:(AVAudioPCMBuffer *)buffer {
+    if (!self.converter || !self.outFormat || !buffer || buffer.frameLength == 0) return;
+    double ratio = 16000.0 / buffer.format.sampleRate;
+    AVAudioFrameCount cap = (AVAudioFrameCount)((double)buffer.frameLength * ratio + 128.0);
+    AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:self.outFormat frameCapacity:cap];
+    __block BOOL provided = NO;
+    NSError *err = nil;
+    AVAudioConverterOutputStatus st = [self.converter convertToBuffer:out error:&err withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount inNumberOfPackets, AVAudioConverterInputStatus *outStatus) {
+        if (provided) {
+            *outStatus = AVAudioConverterInputStatus_NoDataNow;
+            return nil;
+        }
+        provided = YES;
+        *outStatus = AVAudioConverterInputStatus_HaveData;
+        return buffer;
+    }];
+    if (st == AVAudioConverterOutputStatus_Error || out.frameLength == 0) return;
+    int16_t *samples = out.int16ChannelData[0];
+    AVAudioFrameCount n = out.frameLength;
+    double sum = 0;
+    for (AVAudioFrameCount i = 0; i < n; i++) {
+        double v = samples[i] / 32768.0;
+        sum += v * v;
+    }
+    double rms = sqrt(sum / (double)n);
+    double db = 20.0 * log10(rms + 1e-9);
+    BOOL shouldStop = NO;
+    @synchronized(self) {
+        if (!self.listening) return;
+        [self.captureData appendBytes:samples length:(NSUInteger)n * sizeof(int16_t)];
+        self.totalFrames += (NSInteger)n;
+        if (db > -32.0) {
+            self.speechDetected = YES;
+            self.silenceFrames = 0;
+        } else if (self.speechDetected) {
+            self.silenceFrames += (NSInteger)n;
+        }
+        if (!self.stopScheduled) {
+            if (self.totalFrames >= 30 * 16000 || (self.speechDetected && self.silenceFrames >= (NSInteger)(1.2 * 16000)) || (!self.speechDetected && self.totalFrames >= 6 * 16000)) {
+                self.stopScheduled = YES;
+                shouldStop = YES;
+            }
+        }
+    }
+    if (shouldStop) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self stopListeningAndRecognize];
+        });
+    }
+}
+
+- (void)actionTapped {
+    if (self.listening) [self stopListeningAndRecognize];
+    else [self beginListening];
+}
+
+- (void)beginListening {
+    if (!self.modelReady || self.recognizing || self.listening) return;
+    [self ensureAudioEngine];
+    if (!self.engineRunning) return;
+    @synchronized(self) {
+        self.captureData = [NSMutableData data];
+        self.listening = YES;
+        self.stopScheduled = NO;
+        self.speechDetected = NO;
+        self.silenceFrames = 0;
+        self.totalFrames = 0;
+    }
     self.statusLabel.text = @"Говорите...";
     [self.actionButton setTitle:@"⏹ Стоп" forState:UIControlStateNormal];
     self.actionButton.backgroundColor = [UIColor colorWithRed:0.86 green:0.22 blue:0.22 alpha:1.0];
-    self.meterTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(meterTick) userInfo:nil repeats:YES];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge CFStringRef)kStartedNotification, NULL, NULL, YES);
 }
 
-- (void)meterTick {
-    if (!self.recording) return;
-    [self.recorder updateMeters];
-    float power = [self.recorder averagePowerForChannel:0];
-    self.totalTicks++;
-    if (self.totalTicks > 3) {
-        if (power > -32.0f) {
-            self.speechDetected = YES;
-            self.silenceTicks = 0;
-        } else if (self.speechDetected && power < -38.0f) {
-            self.silenceTicks++;
-        }
+- (void)stopListeningAndRecognize {
+    NSData *pcm = nil;
+    @synchronized(self) {
+        if (!self.listening) return;
+        self.listening = NO;
+        pcm = [self.captureData copy];
     }
-    if (self.totalTicks >= 300 || (self.speechDetected && self.silenceTicks >= 12) || (!self.speechDetected && self.totalTicks >= 60)) {
-        [self stopRecordingAndRecognize];
-    }
-}
-
-- (void)stopRecordingAndRecognize {
-    if (!self.recording) return;
-    self.recording = NO;
-    [self.meterTimer invalidate];
-    self.meterTimer = nil;
-    [self.recorder stop];
-    self.recorder = nil;
+    self.recognizing = YES;
     self.statusLabel.text = @"Распознаю...";
     [self.actionButton setTitle:@"🎤 Говорить" forState:UIControlStateNormal];
     self.actionButton.backgroundColor = [UIColor colorWithRed:0.16 green:0.52 blue:0.96 alpha:1.0];
-    self.actionButton.enabled = NO;
-    self.actionButton.alpha = 0.5;
     [self.spinner startAnimating];
 
-    NSString *path = [self.recordingPath copy];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSString *text = @"";
         @autoreleasepool {
-            NSData *wav = [NSData dataWithContentsOfFile:path];
-            NSData *pcm = PCMDataFromWAV(wav);
             if (pcm.length > 0 && self.model) {
                 VoskRecognizer *rec = vosk_recognizer_new(self.model, 16000.0f);
                 const char *bytes = (const char *)pcm.bytes;
@@ -313,26 +371,23 @@ static BOOL LaunchBundle(NSString *bundleID) {
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            self.recognizing = NO;
             [self.spinner stopAnimating];
-            self.actionButton.enabled = YES;
-            self.actionButton.alpha = 1.0;
             if (text.length == 0) {
                 self.statusLabel.text = @"Не удалось распознать речь";
                 self.resultLabel.text = @"";
+                [[UIPasteboard generalPasteboard] setString:@"VKBEMPTY"];
                 return;
             }
             self.statusLabel.text = @"Готово! Текст отправлен в приложение";
             self.resultLabel.text = text;
+            [[UIPasteboard generalPasteboard] setString:[@"VKB:" stringByAppendingString:text]];
             NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kGroupID];
             [ud setObject:text forKey:kPendingTextKey];
-            [ud setBool:NO forKey:kRecordRequestKey];
             [ud synchronize];
-            [[UIPasteboard generalPasteboard] setString:[@"VKB:" stringByAppendingString:text]];
-            NSString *host = self.hostBundle;
-            if (host.length == 0) host = [ud stringForKey:kHostBundleKey];
-            if (host.length > 0 && ![host isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    LaunchBundle(host);
+            if (self.appActive && self.hostBundle.length > 0 && ![self.hostBundle isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    LaunchBundle(self.hostBundle);
                 });
             }
         });
@@ -341,6 +396,14 @@ static BOOL LaunchBundle(NSString *bundleID) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (self.observersInstalled) {
+        CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)(self), (__bridge CFStringRef)kStartNotification, NULL);
+        CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)(self), (__bridge CFStringRef)kStopNotification, NULL);
+    }
+    if (self.engineRunning) {
+        [self.engine.inputNode removeTapOnBus:0];
+        [self.engine stop];
+    }
     if (self.model) vosk_model_free(self.model);
 }
 
@@ -358,12 +421,6 @@ static BOOL LaunchBundle(NSString *bundleID) {
     self.vc = [[VoiceViewController alloc] init];
     self.window.rootViewController = self.vc;
     [self.window makeKeyAndVisible];
-    NSURL *url = launchOptions[UIApplicationLaunchOptionsURLKey];
-    if (url) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            self.vc.shouldAutoStart = YES;
-        });
-    }
     return YES;
 }
 
@@ -371,6 +428,11 @@ static BOOL LaunchBundle(NSString *bundleID) {
     if ([[url scheme] isEqualToString:@"voicekb"]) {
         NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kGroupID];
         [ud synchronize];
+        NSString *pb = [[UIPasteboard generalPasteboard] string];
+        if ([pb hasPrefix:@"VKBHOST:"]) {
+            NSString *h = [pb substringFromIndex:8];
+            if (h.length > 0) self.vc.hostBundle = h;
+        }
         [ud setBool:YES forKey:kRecordRequestKey];
         [ud synchronize];
         [self.vc appDidBecomeActive];
