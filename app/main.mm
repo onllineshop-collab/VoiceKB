@@ -327,9 +327,7 @@ static BOOL LaunchBundle(NSString *bundleID) {
             [ud setObject:text forKey:kPendingTextKey];
             [ud setBool:NO forKey:kRecordRequestKey];
             [ud synchronize];
-            if (![[ud stringForKey:kPendingTextKey] isEqualToString:text]) {
-                [[UIPasteboard generalPasteboard] setString:[@"VKB:" stringByAppendingString:text]];
-            }
+            [[UIPasteboard generalPasteboard] setString:[@"VKB:" stringByAppendingString:text]];
             NSString *host = self.hostBundle;
             if (host.length == 0) host = [ud stringForKey:kHostBundleKey];
             if (host.length > 0 && ![host isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) {
