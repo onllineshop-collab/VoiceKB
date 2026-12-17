@@ -52,6 +52,12 @@ jobs:
             -isysroot "$SDK" \
             -dynamiclib \
             -install_name @rpath/libvosk.dylib \
+            -Wl,-u,_vosk_model_new \
+            -Wl,-u,_vosk_model_free \
+            -Wl,-u,_vosk_recognizer_new \
+            -Wl,-u,_vosk_recognizer_free \
+            -Wl,-u,_vosk_recognizer_accept_waveform \
+            -Wl,-u,_vosk_recognizer_final_result \
             -o "$APP/Frameworks/libvosk.dylib" \
             libvosk_arm64.a \
             -framework Accelerate -lc++ -lz -lm
