@@ -262,7 +262,13 @@ static BOOL LaunchBundle(NSString *bundleID) {
     NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kGroupID];
     [ud synchronize];
     NSString *host = FrontmostBundle();
-    if (host.length > 0) [ud setObject:host forKey:kHostBundleKey];
+    if (host.length > 0) {
+        [ud setObject:host forKey:kHostBundleKey];
+        [ud synchronize];
+        if (![[ud stringForKey:kHostBundleKey] isEqualToString:host]) {
+            [[UIPasteboard generalPasteboard] setString:[@"VKBHOST:" stringByAppendingString:host]];
+        }
+    }
     [ud setBool:YES forKey:kRecordRequestKey];
     [ud setObject:@"" forKey:kPendingTextKey];
     [ud synchronize];

@@ -73,6 +73,7 @@ static BOOL LaunchBundle(NSString *bundleID) {
 @property (nonatomic, assign) NSInteger silenceTicks;
 @property (nonatomic, assign) NSInteger totalTicks;
 @property (nonatomic, copy) NSString *recordingPath;
+@property (nonatomic, copy) NSString *hostBundle;
 @end
 
 @implementation VoiceViewController
@@ -151,6 +152,13 @@ static BOOL LaunchBundle(NSString *bundleID) {
 - (void)appDidBecomeActive {
     NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kGroupID];
     [ud synchronize];
+    NSString *pb = [[UIPasteboard generalPasteboard] string];
+    if ([pb hasPrefix:@"VKBHOST:"]) {
+        NSString *h = [pb substringFromIndex:8];
+        if (h.length > 0) self.hostBundle = h;
+    }
+    NSString *sharedHost = [ud stringForKey:kHostBundleKey];
+    if (sharedHost.length > 0) self.hostBundle = sharedHost;
     if ([[ud objectForKey:kRecordRequestKey] boolValue] && self.modelReady && !self.recording) {
         [ud setBool:NO forKey:kRecordRequestKey];
         [ud synchronize];
@@ -319,8 +327,11 @@ static BOOL LaunchBundle(NSString *bundleID) {
             [ud setObject:text forKey:kPendingTextKey];
             [ud setBool:NO forKey:kRecordRequestKey];
             [ud synchronize];
-            [[UIPasteboard generalPasteboard] setString:[@"VKB:" stringByAppendingString:text]];
-            NSString *host = [ud stringForKey:kHostBundleKey];
+            if (![[ud stringForKey:kPendingTextKey] isEqualToString:text]) {
+                [[UIPasteboard generalPasteboard] setString:[@"VKB:" stringByAppendingString:text]];
+            }
+            NSString *host = self.hostBundle;
+            if (host.length == 0) host = [ud stringForKey:kHostBundleKey];
             if (host.length > 0 && ![host isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     LaunchBundle(host);
@@ -372,7 +383,7 @@ static BOOL LaunchBundle(NSString *bundleID) {
 
 @end
 
-int main(int argc, char *argv[]) {
+extern "C" int VoiceKB_main(int argc, char *argv[]) {
     @autoreleasepool {
         return UIApplicationMain(argc, argv, nil, NSStringFromClass([VoiceAppDelegate class]));
     }

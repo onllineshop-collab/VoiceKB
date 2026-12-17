@@ -35,12 +35,18 @@ jobs:
             -Wno-arc-performSelector-leaks \
             -Iapp \
             -c app/main.mm -o build/obj/main.o
-          nm build/obj/main.o | grep -i "main" | head -10
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=12.0 \
+            -isysroot "$SDK" \
+            -c app/entry.c -o build/obj/entry.o
+          nm build/obj/main.o | grep -i "VoiceKB_main" | head -10
+          nm build/obj/entry.o | grep -i "main" | head -10
           xcrun --sdk iphoneos clang++ \
             -arch arm64 \
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
-            build/obj/main.o \
+            build/obj/entry.o build/obj/main.o \
             -o "$APP/VoiceKB" \
             libvosk.a \
             -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
