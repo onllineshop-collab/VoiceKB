@@ -43,6 +43,17 @@ jobs:
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
             -c app/entry.c -o build/obj/entry.o
+          set +e
+          xcrun --sdk iphoneos clang++ \
+            -target arm64-apple-ios12.0 \
+            -isysroot "$SDK" \
+            build/obj/main.o \
+            -o build/test_novosk \
+            -Wl,-e,_VoiceKB_main \
+            -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
+            -lc++ -lz -lm 2>&1 | tail -20
+          echo NOVOSK_MAIN_DONE
+          set -e
           xcrun --sdk iphoneos clang++ \
             -target arm64-apple-ios12.0 \
             -arch arm64 \
@@ -53,7 +64,8 @@ jobs:
             libvosk_arm64.a \
             -Wl,-e,_VoiceKB_main \
             -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
-            -lc++ -lz -lm
+            -lc++ -lz -lm \
+            -v 2>&1 | tail -80
           cp app/Info.plist "$APP/Info.plist"
           printf 'APPL????' > "$APP/PkgInfo"
           unzip -q model.zip -d "$APP"
