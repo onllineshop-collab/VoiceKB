@@ -41,14 +41,6 @@ static BOOL LaunchBundle(NSString *bundleID) {
     return NO;
 }
 
-@class KeyboardViewController;
-static void KeyboardDarwinCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    KeyboardViewController *vc = (__bridge KeyboardViewController *)observer;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [vc appStartedListening];
-    });
-}
-
 @interface KeyboardViewController : UIInputViewController
 @property (nonatomic, strong) UIButton *micButton;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -64,6 +56,13 @@ static void KeyboardDarwinCallback(CFNotificationCenterRef center, void *observe
 @property (nonatomic, assign) BOOL observerInstalled;
 - (void)appStartedListening;
 @end
+
+static void KeyboardDarwinCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    KeyboardViewController *vc = (__bridge KeyboardViewController *)observer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [vc appStartedListening];
+    });
+}
 
 @implementation KeyboardViewController
 
