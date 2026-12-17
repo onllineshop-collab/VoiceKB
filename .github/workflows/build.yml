@@ -42,6 +42,10 @@ jobs:
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
             -c app/entry.c -o build/obj/entry.o
+          printf 'int main(void){return 0;}\n' > build/t.c
+          xcrun --sdk iphoneos clang -target arm64-apple-ios12.0 -isysroot "$SDK" -c build/t.c -o build/t.o
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios12.0 -isysroot "$SDK" build/t.o -o build/t_bin
+          echo TRIVIAL_LINK_OK
           xcrun --sdk iphoneos clang++ \
             -target arm64-apple-ios12.0 \
             -arch arm64 \
