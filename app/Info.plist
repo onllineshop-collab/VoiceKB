@@ -48,6 +48,10 @@
     </array>
     <key>NSMicrophoneUsageDescription</key>
     <string>Голосовой ввод текста без интернета.</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
