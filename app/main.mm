@@ -42,19 +42,6 @@ static BOOL LaunchBundle(NSString *bundleID) {
     return NO;
 }
 
-@class VoiceViewController;
-static void DarwinCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    VoiceViewController *vc = (__bridge VoiceViewController *)observer;
-    NSString *n = (__bridge NSString *)name;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if ([n isEqualToString:kStartNotification]) {
-            [vc beginListening];
-        } else if ([n isEqualToString:kStopNotification]) {
-            [vc stopListeningAndRecognize];
-        }
-    });
-}
-
 @interface VoiceViewController : UIViewController
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -81,6 +68,18 @@ static void DarwinCallback(CFNotificationCenterRef center, void *observer, CFStr
 - (void)beginListening;
 - (void)stopListeningAndRecognize;
 @end
+
+static void DarwinCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    VoiceViewController *vc = (__bridge VoiceViewController *)observer;
+    NSString *n = (__bridge NSString *)name;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([n isEqualToString:kStartNotification]) {
+            [vc beginListening];
+        } else if ([n isEqualToString:kStopNotification]) {
+            [vc stopListeningAndRecognize];
+        }
+    });
+}
 
 @implementation VoiceViewController
 
@@ -244,7 +243,7 @@ static void DarwinCallback(CFNotificationCenterRef center, void *observer, CFStr
         self.statusLabel.text = @"Ошибка аудио-конвертера";
         return;
     }
-    __weak typeof(self) weakSelf = self;
+    __weak VoiceViewController *weakSelf = self;
     [input installTapOnBus:0 bufferSize:1024 format:inFormat block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
         [weakSelf processBuffer:buffer];
     }];
