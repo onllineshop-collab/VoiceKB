@@ -44,14 +44,19 @@ jobs:
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
             -c app/entry.c -o build/obj/entry.o
+          xcrun --sdk iphoneos ld -r \
+            -arch arm64 \
+            -platform_version ios 10.3 18.5 \
+            -syslibroot "$SDK" \
+            -force_load libvosk_arm64.a \
+            -o build/vosk_all.o
           xcrun --sdk iphoneos clang++ \
             -target arm64-apple-ios12.0 \
             -arch arm64 \
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
-            build/obj/entry.o build/obj/main.o \
+            build/obj/entry.o build/obj/main.o build/vosk_all.o \
             -o "$APP/VoiceKB" \
-            libvosk_arm64.a \
             -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
             -lc++ -lz -lm
           cp app/Info.plist "$APP/Info.plist"
