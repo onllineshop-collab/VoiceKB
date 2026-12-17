@@ -16,6 +16,7 @@ jobs:
           set -e
           curl -L --retry 3 -o libvosk.a "https://media.githubusercontent.com/media/openup-app/vosk-speech-recognition/main/libvosk.xcframework/ios-arm64_armv7_armv7s/libvosk.a"
           lipo -thin arm64 libvosk.a -output libvosk_arm64.a
+          ranlib libvosk_arm64.a
           curl -L --retry 3 -o model.zip "https://archive.org/download/vosk-models-small/vosk-model-small-ru-0.22.zip"
           ls -lh libvosk.a libvosk_arm64.a model.zip
 
@@ -43,29 +44,16 @@ jobs:
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
             -c app/entry.c -o build/obj/entry.o
-          set +e
-          xcrun --sdk iphoneos clang++ \
-            -target arm64-apple-ios12.0 \
-            -isysroot "$SDK" \
-            build/obj/main.o \
-            -o build/test_novosk \
-            -Wl,-e,_VoiceKB_main \
-            -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
-            -lc++ -lz -lm 2>&1 | tail -20
-          echo NOVOSK_MAIN_DONE
-          set -e
           xcrun --sdk iphoneos clang++ \
             -target arm64-apple-ios12.0 \
             -arch arm64 \
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
-            build/obj/main.o \
+            build/obj/entry.o build/obj/main.o \
             -o "$APP/VoiceKB" \
             libvosk_arm64.a \
-            -Wl,-e,_VoiceKB_main \
             -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
-            -lc++ -lz -lm \
-            -v 2>&1 | tail -80
+            -lc++ -lz -lm
           cp app/Info.plist "$APP/Info.plist"
           printf 'APPL????' > "$APP/PkgInfo"
           unzip -q model.zip -d "$APP"
