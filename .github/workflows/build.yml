@@ -24,6 +24,7 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           APP=build/Payload/VoiceKB.app
           mkdir -p "$APP/PlugIns"
+          mkdir -p build/obj
           xcrun --sdk iphoneos clang++ \
             -arch arm64 \
             -miphoneos-version-min=12.0 \
@@ -33,7 +34,13 @@ jobs:
             -std=c++17 \
             -Wno-arc-performSelector-leaks \
             -Iapp \
-            app/main.mm \
+            -c app/main.mm -o build/obj/main.o
+          nm build/obj/main.o | grep -i "main" | head -10
+          xcrun --sdk iphoneos clang++ \
+            -arch arm64 \
+            -miphoneos-version-min=12.0 \
+            -isysroot "$SDK" \
+            build/obj/main.o \
             -o "$APP/VoiceKB" \
             libvosk.a \
             -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
