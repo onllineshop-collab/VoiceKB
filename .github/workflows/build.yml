@@ -1,0 +1,69 @@
+name: Build VoiceKB IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Vosk library and Russian model
+        run: |
+          set -e
+          curl -L --retry 3 -o libvosk.a "https://media.githubusercontent.com/media/openup-app/vosk-speech-recognition/main/libvosk.xcframework/ios-arm64_armv7_armv7s/libvosk.a"
+          curl -L --retry 3 -o model.zip "https://archive.org/download/vosk-models-small/vosk-model-small-ru-0.22.zip"
+          ls -lh libvosk.a model.zip
+
+      - name: Build app and keyboard extension
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          APP=build/Payload/VoiceKB.app
+          mkdir -p "$APP/PlugIns"
+          xcrun --sdk iphoneos clang++ \
+            -arch arm64 \
+            -miphoneos-version-min=12.0 \
+            -isysroot "$SDK" \
+            -fobjc-arc \
+            -O2 \
+            -std=c++17 \
+            -Wno-arc-performSelector-leaks \
+            -Iapp \
+            app/main.mm \
+            -o "$APP/VoiceKB" \
+            libvosk.a \
+            -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
+            -lc++ -lz -lm
+          cp app/Info.plist "$APP/Info.plist"
+          printf 'APPL????' > "$APP/PkgInfo"
+          unzip -q model.zip -d "$APP"
+
+          APPEX="$APP/PlugIns/VoiceKeyboard.appex"
+          mkdir -p "$APPEX"
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=12.0 \
+            -isysroot "$SDK" \
+            -fobjc-arc \
+            -O2 \
+            -Wno-arc-performSelector-leaks \
+            keyboard/KeyboardViewController.m \
+            -o "$APPEX/VoiceKeyboard" \
+            -framework UIKit -framework Foundation -framework CoreGraphics
+          cp keyboard/Info.plist "$APPEX/Info.plist"
+
+          file "$APP/VoiceKB" "$APPEX/VoiceKeyboard"
+          otool -L "$APP/VoiceKB" | head -20
+          cd build
+          zip -qry ../VoiceKB-1.0.0-unsigned.ipa Payload
+          ls -lh ../VoiceKB-1.0.0-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voicekb-ipa
+          path: VoiceKB-1.0.0-unsigned.ipa
+          if-no-files-found: error
