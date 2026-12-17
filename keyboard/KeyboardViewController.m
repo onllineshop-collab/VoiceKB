@@ -265,10 +265,9 @@ static BOOL LaunchBundle(NSString *bundleID) {
     if (host.length > 0) {
         [ud setObject:host forKey:kHostBundleKey];
         [ud synchronize];
-        if (![[ud stringForKey:kHostBundleKey] isEqualToString:host]) {
-            [[UIPasteboard generalPasteboard] setString:[@"VKBHOST:" stringByAppendingString:host]];
-        }
+        [[UIPasteboard generalPasteboard] setString:[@"VKBHOST:" stringByAppendingString:host]];
     }
+    self.lastPaste = nil;
     [ud setBool:YES forKey:kRecordRequestKey];
     [ud setObject:@"" forKey:kPendingTextKey];
     [ud synchronize];
