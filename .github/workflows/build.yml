@@ -44,11 +44,13 @@ jobs:
             -miphoneos-version-min=12.0 \
             -isysroot "$SDK" \
             -c app/entry.c -o build/obj/entry.o
+          mkdir -p build/vosk_objs
+          (cd build/vosk_objs && ar -x ../../libvosk_arm64.a)
           xcrun --sdk iphoneos ld -r \
             -arch arm64 \
             -platform_version ios 10.3 18.5 \
             -syslibroot "$SDK" \
-            -force_load libvosk_arm64.a \
+            build/vosk_objs/*.o \
             -o build/vosk_all.o
           xcrun --sdk iphoneos clang++ \
             -target arm64-apple-ios12.0 \
