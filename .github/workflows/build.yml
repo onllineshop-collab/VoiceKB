@@ -46,6 +46,16 @@ jobs:
           xcrun --sdk iphoneos clang -target arm64-apple-ios12.0 -isysroot "$SDK" -c build/t.c -o build/t.o
           xcrun --sdk iphoneos clang++ -target arm64-apple-ios12.0 -isysroot "$SDK" build/t.o -o build/t_bin
           echo TRIVIAL_LINK_OK
+          set +e
+          xcrun --sdk iphoneos clang++ \
+            -target arm64-apple-ios12.0 \
+            -isysroot "$SDK" \
+            build/obj/entry.o build/obj/main.o \
+            -o build/test_novosk \
+            -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
+            -lc++ -lz -lm 2>&1 | tail -25
+          echo NOVOSK_DONE
+          set -e
           xcrun --sdk iphoneos clang++ \
             -target arm64-apple-ios12.0 \
             -arch arm64 \
