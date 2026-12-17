@@ -6,6 +6,9 @@ static NSString *const kGroupID = @"group.com.onllineshop.voicekb";
 static NSString *const kPendingTextKey = @"pendingText";
 static NSString *const kRecordRequestKey = @"recordRequest";
 static NSString *const kHostBundleKey = @"hostBundle";
+static NSString *const kStartNotification = @"com.onllineshop.voicekb.start";
+static NSString *const kStopNotification = @"com.onllineshop.voicekb.stop";
+static NSString *const kStartedNotification = @"com.onllineshop.voicekb.started";
 
 static NSString *FrontmostBundle(void) {
     void *h = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
@@ -38,6 +41,14 @@ static BOOL LaunchBundle(NSString *bundleID) {
     return NO;
 }
 
+@class KeyboardViewController;
+static void KeyboardDarwinCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    KeyboardViewController *vc = (__bridge KeyboardViewController *)observer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [vc appStartedListening];
+    });
+}
+
 @interface KeyboardViewController : UIInputViewController
 @property (nonatomic, strong) UIButton *micButton;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -45,8 +56,13 @@ static BOOL LaunchBundle(NSString *bundleID) {
 @property (nonatomic, strong) NSMutableArray<NSString *> *keyValues;
 @property (nonatomic, assign) NSInteger mode;
 @property (nonatomic, assign) BOOL shift;
+@property (nonatomic, assign) BOOL listening;
+@property (nonatomic, assign) BOOL appAck;
 @property (nonatomic, strong) NSTimer *pollTimer;
+@property (nonatomic, strong) NSTimer *fallbackTimer;
 @property (nonatomic, copy) NSString *lastPaste;
+@property (nonatomic, assign) BOOL observerInstalled;
+- (void)appStartedListening;
 @end
 
 @implementation KeyboardViewController
@@ -77,6 +93,9 @@ static BOOL LaunchBundle(NSString *bundleID) {
     self.statusLabel.minimumScaleFactor = 0.7;
     [self.view addSubview:self.statusLabel];
 
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)(self), KeyboardDarwinCallback, (__bridge CFStringRef)kStartedNotification, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    self.observerInstalled = YES;
+
     [self rebuildKeys];
 }
 
@@ -90,6 +109,22 @@ static BOOL LaunchBundle(NSString *bundleID) {
     [super viewWillDisappear:animated];
     [self.pollTimer invalidate];
     self.pollTimer = nil;
+}
+
+- (void)dealloc {
+    if (self.observerInstalled) {
+        CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)(self), (__bridge CFStringRef)kStartedNotification, NULL);
+    }
+}
+
+- (void)updateMicButton {
+    if (self.listening) {
+        [self.micButton setTitle:@"⏹ Стоп" forState:UIControlStateNormal];
+        self.micButton.backgroundColor = [UIColor colorWithRed:0.86 green:0.22 blue:0.22 alpha:1.0];
+    } else {
+        [self.micButton setTitle:@"🎤 Голос" forState:UIControlStateNormal];
+        self.micButton.backgroundColor = [UIColor colorWithRed:0.16 green:0.52 blue:0.96 alpha:1.0];
+    }
 }
 
 - (NSArray<NSArray<NSString *> *> *)rowsForMode {
@@ -116,7 +151,7 @@ static BOOL LaunchBundle(NSString *bundleID) {
 }
 
 - (NSString *)titleForKey:(NSString *)key {
-    if ([key isEqualToString:@"@shift"]) return self.shift ? @"⇧" : @"⇧";
+    if ([key isEqualToString:@"@shift"]) return @"⇧";
     if ([key isEqualToString:@"@back"]) return @"⌫";
     if ([key isEqualToString:@"@mode"]) {
         if (self.mode == 0) return @"123";
@@ -128,8 +163,6 @@ static BOOL LaunchBundle(NSString *bundleID) {
     if ([key isEqualToString:@"@return"]) return @"↵";
     if ([key isEqualToString:@"@comma"]) return @",";
     if ([key isEqualToString:@"@dot"]) return @".";
-    if ([key isEqualToString:@"@quest"]) return @"?";
-    if ([key isEqualToString:@"@excl"]) return @"!";
     return self.shift ? [key uppercaseString] : key;
 }
 
@@ -185,7 +218,6 @@ static BOOL LaunchBundle(NSString *bundleID) {
     CGFloat pad = 4.0;
     CGFloat gap = 5.0;
 
-    // top bar background
     UIView *bar = [self.view viewWithTag:9001];
     if (!bar) {
         bar = [[UIView alloc] init];
@@ -244,10 +276,6 @@ static BOOL LaunchBundle(NSString *bundleID) {
         [self.textDocumentProxy insertText:@","];
     } else if ([key isEqualToString:@"@dot"]) {
         [self.textDocumentProxy insertText:@"."];
-    } else if ([key isEqualToString:@"@quest"]) {
-        [self.textDocumentProxy insertText:@"?"];
-    } else if ([key isEqualToString:@"@excl"]) {
-        [self.textDocumentProxy insertText:@"!"];
     } else {
         NSString *text = self.shift ? [key uppercaseString] : key;
         [self.textDocumentProxy insertText:text];
@@ -259,6 +287,17 @@ static BOOL LaunchBundle(NSString *bundleID) {
 }
 
 - (void)micTapped {
+    if (self.listening) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge CFStringRef)kStopNotification, NULL, NULL, YES);
+        self.listening = NO;
+        self.appAck = NO;
+        [self.fallbackTimer invalidate];
+        self.fallbackTimer = nil;
+        self.statusLabel.text = @"Распознаю...";
+        [self updateMicButton];
+        return;
+    }
+
     NSUserDefaults *ud = [[NSUserDefaults alloc] initWithSuiteName:kGroupID];
     [ud synchronize];
     NSString *host = FrontmostBundle();
@@ -268,12 +307,31 @@ static BOOL LaunchBundle(NSString *bundleID) {
         [[UIPasteboard generalPasteboard] setString:[@"VKBHOST:" stringByAppendingString:host]];
     }
     self.lastPaste = nil;
-    [ud setBool:YES forKey:kRecordRequestKey];
-    [ud setObject:@"" forKey:kPendingTextKey];
-    [ud synchronize];
-    self.statusLabel.text = @"Открываю приложение...";
-    [self openContainingApp];
+    self.listening = YES;
+    self.appAck = NO;
+    self.statusLabel.text = @"Слушаю...";
+    [self updateMicButton];
     [self startPolling];
+    [self.fallbackTimer invalidate];
+    self.fallbackTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(fallbackFire) userInfo:nil repeats:NO];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge CFStringRef)kStartNotification, NULL, NULL, YES);
+}
+
+- (void)appStartedListening {
+    if (!self.listening) return;
+    self.appAck = YES;
+    [self.fallbackTimer invalidate];
+    self.fallbackTimer = nil;
+    self.statusLabel.text = @"Слушаю...";
+    [self updateMicButton];
+}
+
+- (void)fallbackFire {
+    self.fallbackTimer = nil;
+    if (self.listening && !self.appAck) {
+        self.statusLabel.text = @"Открываю...";
+        [self openContainingApp];
+    }
 }
 
 - (void)openContainingApp {
@@ -314,6 +372,9 @@ static BOOL LaunchBundle(NSString *bundleID) {
         [ud setObject:@"" forKey:kPendingTextKey];
         [ud setBool:NO forKey:kRecordRequestKey];
         [ud synchronize];
+        self.listening = NO;
+        self.appAck = NO;
+        [self updateMicButton];
         self.statusLabel.text = @"Текст вставлен ✓";
         self.lastPaste = nil;
         return;
@@ -324,7 +385,19 @@ static BOOL LaunchBundle(NSString *bundleID) {
         if (pText.length > 0 && ![pText isEqualToString:self.lastPaste]) {
             self.lastPaste = pText;
             [self.textDocumentProxy insertText:pText];
+            self.listening = NO;
+            self.appAck = NO;
+            [self updateMicButton];
             self.statusLabel.text = @"Текст вставлен ✓";
+        }
+        return;
+    }
+    if ([pb isEqualToString:@"VKBEMPTY"]) {
+        if (self.listening) {
+            self.listening = NO;
+            self.appAck = NO;
+            [self updateMicButton];
+            self.statusLabel.text = @"Не расслышал, попробуйте ещё";
         }
     }
 }
