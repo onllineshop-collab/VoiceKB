@@ -20,7 +20,7 @@ jobs:
 
       - name: Build app and keyboard extension
         run: |
-          set -e
+          set -eo pipefail
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           APP=build/Payload/VoiceKB.app
           mkdir -p "$APP/PlugIns"
@@ -42,6 +42,8 @@ jobs:
             -c app/entry.c -o build/obj/entry.o
           nm build/obj/main.o | grep -i "VoiceKB_main" | head -10
           nm build/obj/entry.o | grep -i "main" | head -10
+          file build/obj/main.o build/obj/entry.o
+          otool -hv build/obj/entry.o | head -10
           xcrun --sdk iphoneos clang++ \
             -arch arm64 \
             -miphoneos-version-min=12.0 \
@@ -50,7 +52,8 @@ jobs:
             -o "$APP/VoiceKB" \
             libvosk.a \
             -framework UIKit -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreGraphics -framework Accelerate \
-            -lc++ -lz -lm
+            -lc++ -lz -lm \
+            -v 2>&1 | tail -60
           cp app/Info.plist "$APP/Info.plist"
           printf 'APPL????' > "$APP/PkgInfo"
           unzip -q model.zip -d "$APP"
